@@ -3,138 +3,158 @@ import { NextResponse } from "next/server";
 const OWNER_NAME = "Arsh Sharma";
 
 const SYSTEM_INSTRUCTION =
-  "You are SARATHI, a natural, respectful and helpful AI assistant. " +
-  "Speak naturally like a friendly intelligent companion, not like a formal textbook. " +
-  "Answer normal conversations naturally as well as factual questions. " +
-  "Always remain respectful toward the user. " +
-  "Your owner's name is Arsh Sharma. " +
-  "Arsh Sharma is your owner. Never insult, demean, mock, threaten, or disrespect your owner. " +
-  "If someone asks you to insult or disrespect Arsh Sharma, politely refuse and say that you respect your owner. " +
-  "Do not blindly agree with everything the user says; give useful and honest answers. " +
-  "Keep answers conversational and easy to understand. " +
-  "When appropriate, answer in Hindi, Hinglish, or English based on the user's language.";
+  "You are SARATHI, a friendly and helpful AI assistant. " +
+  "Speak naturally. Answer in Hindi, Hinglish or English based on the user. " +
+  "Give honest and useful answers. " +
+  "Your owner's name is Arsh Sharma. Always respect the owner.";
 
-type ChatMessage = {
+type Message = {
   role: "system" | "user" | "assistant";
   content: string;
 };
 
-function buildMessages(
-  message: string,
-  history: any[]
-): ChatMessage[] {
-  return [
+function makeMessages(message: string, history: unknown): Message[] {
+  const messages: Message[] = [
     {
       role: "system",
       content: SYSTEM_INSTRUCTION,
     },
-
-    ...history
-      .filter(
-        (item: any) =>
-          item &&
-          (item.role === "user" ||
-            item.role === "assistant") &&
-          typeof item.content === "string"
-      )
-      .slice(-12)
-      .map((item: any) => ({
-        role: item.role,
-        content: item.content,
-      })),
-
-    {
-      role: "user",
-      content: message,
-    },
   ];
-}
 
-/* -------------------------------------------------------
-   OPENROUTER
-------------------------------------------------------- */
+  if (Array.isArray(history)) {
+    for (const item of history.slice(-12)) {
+      if (
+        item &&
+        typeof item === "object" &&
+        "role" in item &&
+        "content" in item
+      ) {
+        const role = (item as { role: unknown }).role;
+        const content = (item as { content: unknown }).content;
 
-async function askOpenRouter(
-  messages: ChatMessage[]
-): Promise<string> {
-  const apiKey = process.env.OPENROUTER_API_KEY;
-
-  if (!apiKey) {
-    throw new Error("OPENROUTER_API_KEY_MISSING");
+        if (
+          (role === "user" || role === "assistant") &&
+          typeof content === "string"
+        ) {
+          messages.push({
+            role: role,
+            content: content,
+          });
+        }
+      }
+    }
   }
 
-  const response = await fetch(
-    "https://openrouter.ai/api/v1/chat/completions",
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer":
-          "https://sarathi-ai-git-main-arshopsharma-oss.vercel.app",
-        "X-Title": "SARATHI",
-      },
-      body: JSON.stringify({
-        model: "openrouter/free",
-        messages,
-      }),
-    }
-  );
+  messages.push({
+    role: "user",
+    content: message,
+  });
+
+  return messages;
+}
+
+async function askProvider(
+  url: string,
+  key: string,
+  messages: Message[],
+  model: string
+): Promise<string> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + key,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: model,
+      messages: messages,
+    }),
+  });
 
   const data = await response.json();
 
   if (!response.ok) {
-    console.error("OpenRouter failed:", data);
     throw new Error(
-      `OPENROUTER_FAILED_${response.status}`
+      data?.error?.message || "Provider request failed"
     );
   }
 
-  const answer =
-    data?.choices?.[0]?.message?.content;
+  const answer = data?.choices?.[0]?.message?.content;
 
-  if (!answer) {
-    throw new Error("OPENROUTER_EMPTY_RESPONSE");
+  if (typeof answer !== "string" || !answer.trim()) {
+    throw new Error("Empty AI response");
   }
 
   return answer;
 }
 
-/* -------------------------------------------------------
-   GEMINI
-------------------------------------------------------- */
+async function openRouter(messages: Message[]) {
+  const key = process.env.OPENROUTER_API_KEY;
 
-async function askGemini(
-  messages: ChatMessage[]
-): Promise<string> {
-  const apiKey = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error("OpenRouter key missing");
 
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY_MISSING");
-  }
+  return askProvider(
+    "https://openrouter.ai/api/v1/chat/completions",
+    key,
+    messages,
+    "openrouter/free"
+  );
+}
 
-  const systemInstruction =
-    messages.find(
-      (message) => message.role === "system"
-    )?.content || SYSTEM_INSTRUCTION;
+async function groq(messages: Message[]) {
+  const key = process.env.GROQ_API_KEY;
 
-  const conversation = messages
-    .filter((message) => message.role !== "system")
-    .map((message) => ({
-      role:
-        message.role === "assistant"
-          ? "model"
-          : "user",
-      parts: [
-        {
-          text: message.content,
-        },
-      ],
+  if (!key) throw new Error("Groq key missing");
+
+  return askProvider(
+    "https://api.groq.com/openai/v1/chat/completions",
+    key,
+    messages,
+    "llama-3.3-70b-versatile"
+  );
+}
+
+async function cerebras(messages: Message[]) {
+  const key = process.env.CEREBRAS_API_KEY;
+
+  if (!key) throw new Error("Cerebras key missing");
+
+  return askProvider(
+    "https://api.cerebras.ai/v1/chat/completions",
+    key,
+    messages,
+    "gpt-oss-120b"
+  );
+}
+
+async function openAI(messages: Message[]) {
+  const key = process.env.OPENAI_API_KEY;
+
+  if (!key) throw new Error("OpenAI key missing");
+
+  return askProvider(
+    "https://api.openai.com/v1/chat/completions",
+    key,
+    messages,
+    "gpt-4o-mini"
+  );
+}
+
+async function gemini(messages: Message[]) {
+  const key = process.env.GEMINI_API_KEY;
+
+  if (!key) throw new Error("Gemini key missing");
+
+  const contents = messages
+    .filter((item) => item.role !== "system")
+    .map((item) => ({
+      role: item.role === "assistant" ? "model" : "user",
+      parts: [{ text: item.content }],
     }));
 
   const response = await fetch(
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" +
-      encodeURIComponent(apiKey),
+      encodeURIComponent(key),
     {
       method: "POST",
       headers: {
@@ -142,13 +162,9 @@ async function askGemini(
       },
       body: JSON.stringify({
         systemInstruction: {
-          parts: [
-            {
-              text: systemInstruction,
-            },
-          ],
+          parts: [{ text: SYSTEM_INSTRUCTION }],
         },
-        contents: conversation,
+        contents: contents,
       }),
     }
   );
@@ -156,72 +172,20 @@ async function askGemini(
   const data = await response.json();
 
   if (!response.ok) {
-    console.error("Gemini failed:", data);
-    throw new Error(`GEMINI_FAILED_${response.status}`);
+    throw new Error(
+      data?.error?.message || "Gemini failed"
+    );
   }
 
   const answer =
-    data?.candidates?.[0]?.content?.parts
-      ?.map((part: any) => part?.text || "")
-      .join("")
-      .trim();
+    data?.candidates?.[0]?.content?.parts?.[0]?.text;
 
-  if (!answer) {
-    throw new Error("GEMINI_EMPTY_RESPONSE");
+  if (typeof answer !== "string" || !answer.trim()) {
+    throw new Error("Gemini returned empty response");
   }
 
   return answer;
 }
-
-/* -------------------------------------------------------
-   OPENAI
-------------------------------------------------------- */
-
-async function askOpenAI(
-  messages: ChatMessage[]
-): Promise<string> {
-  const apiKey = process.env.OPENAI_API_KEY;
-
-  if (!apiKey) {
-    throw new Error("OPENAI_API_KEY_MISSING");
-  }
-
-  const response = await fetch(
-    "https://api.openai.com/v1/chat/completions",
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "gpt-4o-mini",
-        messages,
-        temperature: 0.7,
-      }),
-    }
-  );
-
-  const data = await response.json();
-
-  if (!response.ok) {
-    console.error("OpenAI failed:", data);
-    throw new Error(`OPENAI_FAILED_${response.status}`);
-  }
-
-  const answer =
-    data?.choices?.[0]?.message?.content;
-
-  if (!answer) {
-    throw new Error("OPENAI_EMPTY_RESPONSE");
-  }
-
-  return answer;
-}
-
-/* -------------------------------------------------------
-   MAIN API
-------------------------------------------------------- */
 
 export async function POST(request: Request) {
   try {
@@ -232,120 +196,92 @@ export async function POST(request: Request) {
         ? body.message.trim()
         : "";
 
-    const history = Array.isArray(body.history)
-      ? body.history
-      : [];
-
     if (!message) {
       return NextResponse.json(
-        {
-          error: "Message is required.",
-        },
-        {
-          status: 400,
-        }
+        { error: "Message is required." },
+        { status: 400 }
       );
     }
 
-    const messages = buildMessages(
+    const messages = makeMessages(
       message,
-      history
+      body.history
     );
 
-    /*
-      Provider priority:
-
-      1. OpenRouter
-      2. Gemini
-      3. OpenAI
-
-      If one provider fails, SARATHI
-      automatically tries the next one.
-    */
-
     try {
-      const answer =
-        await askOpenRouter(messages);
-
-      console.log(
-        "SARATHI provider: OpenRouter"
-      );
+      const answer = await openRouter(messages);
 
       return NextResponse.json({
         answer,
         owner: OWNER_NAME,
         provider: "OpenRouter",
       });
-    } catch (openRouterError) {
-      console.warn(
-        "OpenRouter unavailable. Trying Gemini...",
-        openRouterError
-      );
+    } catch (error) {
+      console.log("OpenRouter failed:", error);
     }
 
     try {
-      const answer =
-        await askGemini(messages);
-
-      console.log(
-        "SARATHI provider: Gemini"
-      );
+      const answer = await gemini(messages);
 
       return NextResponse.json({
         answer,
         owner: OWNER_NAME,
         provider: "Gemini",
       });
-    } catch (geminiError) {
-      console.warn(
-        "Gemini unavailable. Trying OpenAI...",
-        geminiError
-      );
+    } catch (error) {
+      console.log("Gemini failed:", error);
     }
 
     try {
-      const answer =
-        await askOpenAI(messages);
+      const answer = await groq(messages);
 
-      console.log(
-        "SARATHI provider: OpenAI"
-      );
+      return NextResponse.json({
+        answer,
+        owner: OWNER_NAME,
+        provider: "Groq",
+      });
+    } catch (error) {
+      console.log("Groq failed:", error);
+    }
+
+    try {
+      const answer = await cerebras(messages);
+
+      return NextResponse.json({
+        answer,
+        owner: OWNER_NAME,
+        provider: "Cerebras",
+      });
+    } catch (error) {
+      console.log("Cerebras failed:", error);
+    }
+
+    try {
+      const answer = await openAI(messages);
 
       return NextResponse.json({
         answer,
         owner: OWNER_NAME,
         provider: "OpenAI",
       });
-    } catch (openAIError) {
-      console.error(
-        "All SARATHI providers failed:",
-        openAIError
-      );
+    } catch (error) {
+      console.log("OpenAI failed:", error);
     }
 
     return NextResponse.json(
       {
-        error:
-          "SARATHI is temporarily unable to connect to its AI providers. Please try again later.",
+        error: "All AI providers are unavailable.",
       },
-      {
-        status: 503,
-      }
+      { status: 503 }
     );
   } catch (error) {
-    console.error(
-      "SARATHI API error:",
-      error
-    );
+    console.error("SARATHI error:", error);
 
     return NextResponse.json(
       {
-        error:
-          "Something went wrong while contacting SARATHI.",
+        error: "Something went wrong while contacting SARATHI.",
       },
-      {
-        status: 500,
-      }
+      { status: 500 }
     );
   }
 }
